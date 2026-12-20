@@ -1077,7 +1077,39 @@ export async function claimPayoutContractCall(
 /**
  * Reads campaign metadata directly from Soroban contract storage.
  */
-export async function getCampaignContractQuery(campaignId: number): Promise<any> {
+export interface Campaign {
+  id: number;
+  advertiser: string;
+  commissionRate: number;
+  clearingPeriod: number;
+  budget: bigint;
+  remainingBudget: bigint;
+  isActive: boolean;
+  asset: string;
+  audience?: string;
+}
+
+export interface SaleRecord {
+  campaignId: number;
+  affiliate: string;
+  amount: bigint;
+  timestamp: number;
+  approved: boolean;
+  claimed: boolean;
+}
+
+export interface SplitRecord {
+  recipients: string[];
+  shares: number[];
+  totalAmount: bigint;
+}
+
+export type RoleType = "Advertiser" | "Auditor" | "Operator" | "None";
+
+/**
+ * Unified read-only contract query simulation helper using rpcFallbackManager.
+ */
+export async function simulateContractRead(methodName: string, args: xdr.ScVal[] = []): Promise<any> {
   return rpcFallbackManager.executeWithFallback(async (server) => {
     const contract = new Contract(STELLAR_CONFIG.contractId);
     const dummyAccount = new Account(
@@ -1089,7 +1121,7 @@ export async function getCampaignContractQuery(campaignId: number): Promise<any>
       fee: BASE_FEE,
       networkPassphrase: STELLAR_CONFIG.networkPassphrase,
     })
-      .addOperation(contract.call("get_campaign", nativeToScVal(campaignId, { type: "u32" })))
+      .addOperation(contract.call(methodName, ...args))
       .setTimeout(30)
       .build();
 
@@ -1099,6 +1131,89 @@ export async function getCampaignContractQuery(campaignId: number): Promise<any>
     }
     return null;
   });
+}
+
+/**
+ * Reads campaign metadata directly from Soroban contract storage with silent RPC failover.
+ */
+export async function getCampaignContractQuery(campaignId: number): Promise<Campaign | null> {
+  try {
+    const raw = await simulateContractRead("get_campaign", [nativeToScVal(campaignId, { type: "u32" })]);
+    if (!raw) return null;
+    return {
+      id: Number(raw.id ?? campaignId),
+      advertiser: String(raw.advertiser ?? ""),
+      commissionRate: Number(raw.commission_rate ?? raw.commissionRate ?? 0),
+      clearingPeriod: Number(raw.clearing_period ?? raw.clearingPeriod ?? 0),
+      budget: BigInt(raw.budget ?? 0),
+      remainingBudget: BigInt(raw.remaining_budget ?? raw.remainingBudget ?? 0),
+      isActive: Boolean(raw.is_active ?? raw.isActive ?? true),
+      asset: String(raw.asset ?? ""),
+      audience: raw.audience ? String(raw.audience) : undefined,
+    };
+  } catch (error) {
+    console.warn("Failed to query campaign contract:", error);
+    return null;
+  }
+}
+
+/**
+ * Reads sale record metadata directly from Soroban contract storage with silent RPC failover.
+ */
+export async function getSaleContractQuery(campaignId: number, affiliateAddress: string): Promise<SaleRecord | null> {
+  try {
+    const raw = await simulateContractRead("get_sale", [
+      nativeToScVal(campaignId, { type: "u32" }),
+      new Address(affiliateAddress).toScVal(),
+    ]);
+    if (!raw) return null;
+    return {
+      campaignId: Number(raw.campaign_id ?? raw.campaignId ?? campaignId),
+      affiliate: String(raw.affiliate ?? affiliateAddress),
+      amount: BigInt(raw.amount ?? 0),
+      timestamp: Number(raw.timestamp ?? 0),
+      approved: Boolean(raw.approved ?? false),
+      claimed: Boolean(raw.claimed ?? false),
+    };
+  } catch (error) {
+    console.warn("Failed to query sale contract:", error);
+    return null;
+  }
+}
+
+/**
+ * Reads on-chain role type for an address with silent RPC failover.
+ */
+export async function getRoleContractQuery(accountAddress: string): Promise<RoleType> {
+  if (!accountAddress) return "None";
+  try {
+    const raw = await simulateContractRead("get_role", [new Address(accountAddress).toScVal()]);
+    if (!raw) return "None";
+    const roleStr = typeof raw === "string" ? raw : raw.tag || raw.role;
+    if (roleStr === "Advertiser" || roleStr === "Auditor" || roleStr === "Operator") {
+      return roleStr;
+    }
+    return "None";
+  } catch {
+    return "None";
+  }
+}
+
+/**
+ * Reads split record contract storage with silent RPC failover.
+ */
+export async function getSplitContractQuery(campaignId: number): Promise<SplitRecord | null> {
+  try {
+    const raw = await simulateContractRead("get_split", [nativeToScVal(campaignId, { type: "u32" })]);
+    if (!raw) return null;
+    return {
+      recipients: (raw.recipients || []).map((r: any) => String(r)),
+      shares: (raw.shares || []).map((s: any) => Number(s)),
+      totalAmount: BigInt(raw.total_amount ?? raw.totalAmount ?? 0),
+    };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -1380,26 +1495,8 @@ export async function mintMilestoneBadgeContractCall(
  */
 export async function isPausedContractQuery(): Promise<boolean> {
   try {
-    return await rpcFallbackManager.executeWithFallback(async (server) => {
-      const contract = new Contract(STELLAR_CONFIG.contractId);
-      const dummyAccount = new Account(
-        "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
-        "0",
-      );
-      const tx = new TransactionBuilder(dummyAccount, {
-        fee: BASE_FEE,
-        networkPassphrase: STELLAR_CONFIG.networkPassphrase,
-      })
-        .addOperation(contract.call("is_paused"))
-        .setTimeout(30)
-        .build();
-
-      const sim = await server.simulateTransaction(tx);
-      if (rpc.Api.isSimulationSuccess(sim) && sim.result) {
-        return Boolean(scValToNative(sim.result.retval));
-      }
-      return false;
-    });
+    const raw = await simulateContractRead("is_paused");
+    return Boolean(raw);
   } catch {
     return false;
   }

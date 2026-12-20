@@ -12,6 +12,8 @@ import {
 import { STELLAR_CONFIG, SUPPORTED_ESCROW_ASSETS } from "../config/stellar";
 import type { SupportedEscrowAssetCode } from "../config/stellar";
 import { registerUser } from "../utils/api";
+
+
 import { assertNotSanctioned } from "../lib/sanctions";
 import { purgeOnLogout } from "../lib/storage";
 import {
@@ -201,13 +203,18 @@ export function Web3Provider({
   );
 
   const syncUserWithBackend = useCallback(async (address: string) => {
+    if (import.meta.env.PROD && !import.meta.env.VITE_API_URL) {
+      return;
+    }
     try {
       const savedUser = await registerUser(address);
       if (savedUser && savedUser.role) {
         setUserRole(savedUser.role);
       }
     } catch (err) {
+      if (!import.meta.env.PROD || import.meta.env.VITE_API_URL) {
       console.error("Error registering user with backend:", err);
+    }
     }
   }, []);
 
@@ -346,6 +353,10 @@ export function Web3Provider({
 
   const updateUserRole = async (role: string) => {
     if (!userAddress) return;
+    if (import.meta.env.PROD && !import.meta.env.VITE_API_URL) {
+      setUserRole(role);
+      return;
+    }
     try {
       const updated = await registerUser(userAddress, role);
       if (updated && updated.role) {
@@ -353,7 +364,9 @@ export function Web3Provider({
         return;
       }
     } catch (error) {
+      if (!import.meta.env.PROD || import.meta.env.VITE_API_URL) {
       console.error("Failed to update role:", error);
+      }
     }
     setUserRole(role);
   };
